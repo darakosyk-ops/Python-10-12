@@ -1,0 +1,460 @@
+import json
+import os
+import subprocess
+import sys
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SRC_DIR = os.path.join(BASE_DIR, "src")
+DATA_DIR = os.path.join(BASE_DIR, "data")
+OUT_DIR = os.path.join(BASE_DIR, "output")
+
+os.makedirs(SRC_DIR, exist_ok=True)
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(OUT_DIR, exist_ok=True)
+
+CANDIDATES_JSON = [
+    {
+        "candidate_id": "CND-011",
+        "full_name": "Косик Дар'я Олександрівна",
+        "position": "Junior Python / Data Processing Engineer",
+        "location": "Суми, Україна",
+        "experience_years": 2.0,
+        "education_level": "Бакалавр (КН-52, СумДУ, 2 курс)",
+        "key_skills": ["Python", "C++", "C#", "Pandas", "NumPy", "Matplotlib", "SQL", "Git"],
+        "technical_score": 92,
+        "communication_score": 88,
+        "english_level": "B1",
+        "expected_salary_usd": 950,
+        "status": "Shortlist",
+        "summary": "Студентка 2 курсу спеціальності «Комп'ютерні науки» СумДУ (група КН-52). Досвід у Python, C++, C#, аналізі даних та візуалізації.",
+        "achievements": [
+            "Розробка модулів аналізу даних і візуалізації на Python.",
+            "Реалізація алгоритмів оптимізації та структур даних на C++."
+        ]
+    },
+    {
+        "candidate_id": "CND-012",
+        "full_name": "Мельник Артем Сергійович",
+        "position": "Junior Python Backend & Automation Developer",
+        "location": "Київ, Україна",
+        "experience_years": 1.5,
+        "education_level": "Бакалавр (Комп'ютерні науки, 3 курс)",
+        "key_skills": ["Python", "FastAPI", "PostgreSQL", "Docker", "Git", "Pandas"],
+        "technical_score": 85,
+        "communication_score": 84,
+        "english_level": "B1+",
+        "expected_salary_usd": 1050,
+        "status": "Interview",
+        "summary": "Розробник-початківець із фокусом на автоматизацію та роботу з базами даних.",
+        "achievements": ["Автоматизував імпорт і перевірку CSV/JSON-звітів."]
+    },
+    {
+        "candidate_id": "CND-013",
+        "full_name": "Ткаченко Софія Ігорівна",
+        "position": "Data Analyst / Junior BI Specialist",
+        "location": "Харків, Україна",
+        "experience_years": 2.5,
+        "education_level": "Магістр (Прикладна математика)",
+        "key_skills": ["Python", "SQL", "Pandas", "Power BI", "Excel", "Statistics"],
+        "technical_score": 89,
+        "communication_score": 93,
+        "english_level": "B2",
+        "expected_salary_usd": 1200,
+        "status": "Shortlist",
+        "summary": "Аналітик даних із досвідом статистичного аналізу та підготовки звітів.",
+        "achievements": ["Прискорила підготовку звітів на 40% за рахунок скриптів Python."]
+    },
+    {
+        "candidate_id": "CND-014",
+        "full_name": "Бондар Владислав Романович",
+        "position": "Junior Software Engineer (Python / C#)",
+        "location": "Львів, Україна",
+        "experience_years": 1.0,
+        "education_level": "Бакалавр (Інженерія програмного забезпечення)",
+        "key_skills": ["Python", "C#", ".NET", "SQLite", "Git", "Unit Testing"],
+        "technical_score": 78,
+        "communication_score": 80,
+        "english_level": "A2+",
+        "expected_salary_usd": 850,
+        "status": "Reserve",
+        "summary": "Молодий інженер програмного забезпечення з базовою підготовкою в ООП і тестуванні.",
+        "achievements": ["Реалізував утиліти для парсингу логів та експорту метрик."]
+    }
+]
+
+CONFIG_PY = '''from dataclasses import dataclass, field
+from typing import Dict, Any, List
+
+
+class DataProcessingError(Exception):
+    pass
+
+
+class InvalidInputFormatError(DataProcessingError):
+    pass
+
+
+class ReportGenerationError(DataProcessingError):
+    pass
+
+
+@dataclass
+class ProcessingConfig:
+    tech_weight: float = 0.50
+    comm_weight: float = 0.30
+    exp_weight: float = 0.20
+    max_exp_reference: float = 3.0
+    shortlist_threshold: float = 80.0
+    document_type: str = "report"
+    pdf_engine: str = "reportlab"
+    output_dir: str = "output"
+    author_name: str = "Косик Дар'я Олександрівна"
+    organization_name: str = "СумДУ, факультет ЕЛІТ, група КН-52"
+    report_title: str = "Аналітичний звіт та профіль кандидатів (Варіант 11)"
+    extra_notes: List[str] = field(default_factory=lambda: [
+        "Дані проаналізовано за допомогою pandas, numpy, matplotlib та reportlab/fpdf2."
+    ])
+
+    def validate(self) -> None:
+        total = self.tech_weight + self.comm_weight + self.exp_weight
+        if any(w < 0 for w in (self.tech_weight, self.comm_weight, self.exp_weight)):
+            raise ValueError("Ваги не можуть бути від'ємними.")
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"Сума ваг має дорівнювати 1.0, зараз: {total:.2f}")
+        if self.document_type not in ("report", "resume"):
+            raise ValueError("Тип документа має бути 'report' або 'resume'.")
+        if self.pdf_engine not in ("reportlab", "fpdf2"):
+            raise ValueError("Рушій має бути 'reportlab' або 'fpdf2'.")
+'''
+
+LOADERS_PY = '''import json
+import os
+import pandas as pd
+from config import DataProcessingError, InvalidInputFormatError
+
+REQUIRED = ["candidate_id", "full_name", "position", "experience_years", "technical_score", "communication_score"]
+
+
+class DataLoader:
+    def load_file(self, file_path: str) -> pd.DataFrame:
+        if not file_path or not os.path.exists(file_path):
+            raise FileNotFoundError(f"Файл не знайдено: {file_path}")
+        ext = os.path.splitext(file_path)[1].lower()
+        try:
+            if ext == ".json":
+                with open(file_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                df = pd.json_normalize(raw)
+            elif ext == ".csv":
+                df = pd.read_csv(file_path, encoding="utf-8-sig")
+            else:
+                raise InvalidInputFormatError(f"Непідтримуваний формат: {ext}")
+        except DataProcessingError:
+            raise
+        except Exception as e:
+            raise DataProcessingError(f"Помилка читання файлу: {e}") from e
+
+        missing = [c for c in REQUIRED if c not in df.columns]
+        if missing:
+            raise InvalidInputFormatError(f"Немає обов'язкових полів: {', '.join(missing)}")
+
+        for col in ["location", "education_level", "english_level", "status", "summary"]:
+            if col not in df.columns:
+                df[col] = ""
+        if "expected_salary_usd" not in df.columns:
+            df["expected_salary_usd"] = 0.0
+        if "key_skills" in df.columns:
+            df["key_skills"] = df["key_skills"].apply(lambda v: "; ".join(v) if isinstance(v, list) else str(v))
+        else:
+            df["key_skills"] = ""
+        if "achievements" in df.columns:
+            df["achievements"] = df["achievements"].apply(lambda v: " | ".join(v) if isinstance(v, list) else str(v))
+        else:
+            df["achievements"] = ""
+
+        for num_col in ["experience_years", "technical_score", "communication_score", "expected_salary_usd"]:
+            df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
+            if df[num_col].isna().any():
+                raise InvalidInputFormatError(f"Некоректне число у полі '{num_col}'")
+
+        return df
+
+    @staticmethod
+    def save_json(df: pd.DataFrame, out_path: str) -> None:
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(df.to_dict(orient="records"), f, ensure_ascii=False, indent=2)
+'''
+
+ANALYTICS_PY = '''import os
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from config import ProcessingConfig
+
+
+class CandidateAnalyzer:
+    def __init__(self, config: ProcessingConfig) -> None:
+        config.validate()
+        self.config = config
+
+    def analyze(self, df: pd.DataFrame) -> pd.DataFrame:
+        res = df.copy()
+        exp_norm = np.clip((res["experience_years"].to_numpy(dtype=float) / self.config.max_exp_reference) * 100.0, 0.0, 100.0)
+        tech = res["technical_score"].to_numpy(dtype=float)
+        comm = res["communication_score"].to_numpy(dtype=float)
+        score = self.config.tech_weight * tech + self.config.comm_weight * comm + self.config.exp_weight * exp_norm
+        res["exp_norm_score"] = np.round(exp_norm, 2)
+        res["composite_score"] = np.round(score, 2)
+        res["recommendation"] = np.where(res["composite_score"] >= self.config.shortlist_threshold, "Рекомендовано", "Резерв")
+        res = res.sort_values(by="composite_score", ascending=False).reset_index(drop=True)
+        res["rank"] = np.arange(1, len(res) + 1)
+        return res
+
+    def summarize(self, df: pd.DataFrame) -> dict:
+        top = df.iloc[0]
+        return {
+            "total_candidates": int(len(df)),
+            "recommended_count": int((df["recommendation"] == "Рекомендовано").sum()),
+            "mean_composite": round(float(df["composite_score"].mean()), 2),
+            "top_candidate": f"{top['full_name']} ({top['composite_score']})",
+        }
+
+    def make_charts(self, df: pd.DataFrame, charts_dir: str) -> list:
+        os.makedirs(charts_dir, exist_ok=True)
+        plt.rcParams["font.family"] = "DejaVu Sans"
+
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=150)
+        ordered = df.iloc[::-1]
+        names = [r["full_name"].split()[0] for _, r in ordered.iterrows()]
+        scores = ordered["composite_score"].to_numpy(dtype=float)
+        ax.barh(names, scores, color="#1E3A8A")
+        ax.axvline(self.config.shortlist_threshold, color="#DC2626", linestyle="--", label="Поріг")
+        ax.set_xlim(0, 108)
+        ax.set_xlabel("Інтегральний індекс")
+        ax.set_title("Рейтинг кандидатів")
+        ax.legend()
+        fig.tight_layout()
+        p1 = os.path.join(charts_dir, "chart_ranking.png")
+        fig.savefig(p1)
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(8, 4), dpi=150)
+        x = np.arange(len(df))
+        w = 0.25
+        short = [r["full_name"].split()[0] for _, r in df.iterrows()]
+        ax.bar(x - w, df["technical_score"], w, label="Техн.")
+        ax.bar(x, df["communication_score"], w, label="Комун.")
+        ax.bar(x + w, df["exp_norm_score"], w, label="Досвід")
+        ax.set_xticks(x)
+        ax.set_xticklabels(short)
+        ax.set_ylim(0, 112)
+        ax.set_ylabel("Бали")
+        ax.set_title("Складові профілю")
+        ax.legend()
+        fig.tight_layout()
+        p2 = os.path.join(charts_dir, "chart_components.png")
+        fig.savefig(p2)
+        plt.close(fig)
+        return [p1, p2]
+'''
+
+PDF_BUILDER_PY = '''import datetime
+import os
+import pandas as pd
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from fpdf import FPDF
+from config import ProcessingConfig, ReportGenerationError
+
+
+def find_font() -> str:
+    for p in [
+        "C:\\\\Windows\\\\Fonts\\\\arial.ttf",
+        "C:\\\\Windows\\\\Fonts\\\\calibri.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]:
+        if os.path.exists(p):
+            return p
+    raise ReportGenerationError("Не знайдено шрифт із підтримкою кирилиці.")
+
+
+class PdfDocumentGenerator:
+    def __init__(self, config: ProcessingConfig) -> None:
+        config.validate()
+        self.config = config
+        self.font_path = find_font()
+
+    def build_pdf(self, df: pd.DataFrame, metrics: dict, charts: list) -> str:
+        os.makedirs(self.config.output_dir, exist_ok=True)
+        fname = f"variant11_{self.config.document_type}_{self.config.pdf_engine}.pdf"
+        out_path = os.path.join(self.config.output_dir, fname)
+        if self.config.pdf_engine == "reportlab":
+            return self._reportlab(df, metrics, charts, out_path)
+        return self._fpdf2(df, metrics, charts, out_path)
+
+    def _reportlab(self, df: pd.DataFrame, metrics: dict, charts: list, out_path: str) -> str:
+        fname = "CyrFont"
+        if fname not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(fname, self.font_path))
+        styles = getSampleStyleSheet()
+        title_s = ParagraphStyle("T", parent=styles["Title"], fontName=fname, fontSize=14, leading=18)
+        body_s = ParagraphStyle("B", parent=styles["Normal"], fontName=fname, fontSize=9, leading=12)
+        cell_s = ParagraphStyle("C", parent=styles["Normal"], fontName=fname, fontSize=8, leading=10)
+
+        doc = SimpleDocTemplate(out_path, pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+        story = []
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        if self.config.document_type == "resume":
+            top = df.iloc[0]
+            story.append(Paragraph(f"РЕЗЮМЕ: {top['full_name']}", title_s))
+            story.append(Paragraph(f"Позиція: {top['position']} | Дата: {now}", body_s))
+            story.append(Spacer(1, 6))
+            story.append(Paragraph(f"Профіль: {top['summary']}", body_s))
+            story.append(Paragraph(f"Навички: {top['key_skills']}", body_s))
+            story.append(Paragraph(f"Досвід: {top['experience_years']} р. | Техн.: {top['technical_score']} | Комун.: {top['communication_score']} | Бал: {top['composite_score']}", body_s))
+        else:
+            story.append(Paragraph(self.config.report_title, title_s))
+            story.append(Paragraph(f"Автор: {self.config.author_name} ({self.config.organization_name}) | {now}", body_s))
+            story.append(Spacer(1, 6))
+            story.append(Paragraph(f"Кандидатів: {metrics['total_candidates']} | Рекомендовано: {metrics['recommended_count']} | Середній бал: {metrics['mean_composite']} | Лідер: {metrics['top_candidate']}", body_s))
+            story.append(Spacer(1, 6))
+            rows = [[
+                Paragraph("№", cell_s), Paragraph("ПІБ", cell_s), Paragraph("Позиція", cell_s),
+                Paragraph("Техн.", cell_s), Paragraph("Комун.", cell_s), Paragraph("Бал", cell_s), Paragraph("Статус", cell_s)
+            ]]
+            for _, r in df.iterrows():
+                rows.append([
+                    Paragraph(str(int(r["rank"])), cell_s),
+                    Paragraph(str(r["full_name"]), cell_s),
+                    Paragraph(str(r["position"]), cell_s),
+                    Paragraph(str(r["technical_score"]), cell_s),
+                    Paragraph(str(r["communication_score"]), cell_s),
+                    Paragraph(str(r["composite_score"]), cell_s),
+                    Paragraph(str(r["recommendation"]), cell_s),
+                ])
+            t = Table(rows, colWidths=[10*mm, 45*mm, 52*mm, 15*mm, 16*mm, 16*mm, 26*mm], repeatRows=1)
+            t.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ]))
+            story.append(t)
+            story.append(Spacer(1, 8))
+            for cp in charts:
+                if os.path.exists(cp):
+                    story.append(RLImage(cp, width=170*mm, height=85*mm))
+                    story.append(Spacer(1, 6))
+
+        doc.build(story)
+        return out_path
+
+    def _fpdf2(self, df: pd.DataFrame, metrics: dict, charts: list, out_path: str) -> str:
+        pdf = FPDF(orientation="P", unit="mm", format="A4")
+        pdf.set_auto_page_break(auto=True, margin=15)
+        pdf.add_page()
+        pdf.add_font("CyrFont", "", self.font_path)
+        pdf.set_font("CyrFont", size=13)
+        pdf.cell(0, 10, self.config.report_title, ln=True)
+        pdf.set_font("CyrFont", size=9)
+        for _, r in df.iterrows():
+            pdf.cell(0, 7, f"{int(r['rank'])}. {r['full_name']} — бал {r['composite_score']} ({r['recommendation']})", ln=True)
+        if charts and os.path.exists(charts[0]):
+            pdf.ln(4)
+            pdf.image(charts[0], w=170)
+        pdf.output(out_path)
+        return out_path
+'''
+
+MAIN_PY = '''import argparse
+import os
+from config import ProcessingConfig, DataProcessingError
+from loaders import DataLoader
+from analytics import CandidateAnalyzer
+from pdf_builder import PdfDocumentGenerator
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--doc-type", choices=["report", "resume"], default="report")
+    parser.add_argument("--engine", choices=["reportlab", "fpdf2"], default="reportlab")
+    parser.add_argument("--tech-weight", type=float, default=0.50)
+    parser.add_argument("--comm-weight", type=float, default=0.30)
+    parser.add_argument("--exp-weight", type=float, default=0.20)
+    args = parser.parse_args()
+
+    try:
+        cfg = ProcessingConfig(
+            tech_weight=args.tech_weight,
+            comm_weight=args.comm_weight,
+            exp_weight=args.exp_weight,
+            document_type=args.doc_type,
+            pdf_engine=args.engine,
+            output_dir=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "output"),
+        )
+        cfg.validate()
+        loader = DataLoader()
+        df = loader.load_file(args.input)
+        loader.save_json(df, os.path.join(cfg.output_dir, "normalized_candidates.json"))
+
+        analyzer = CandidateAnalyzer(cfg)
+        analyzed = analyzer.analyze(df)
+        metrics = analyzer.summarize(analyzed)
+        charts = analyzer.make_charts(analyzed, os.path.join(cfg.output_dir, "charts"))
+
+        pdf_gen = PdfDocumentGenerator(cfg)
+        pdf_path = pdf_gen.build_pdf(analyzed, metrics, charts)
+        print("ГОТОВО! PDF створено:", pdf_path)
+        print("Метрики:", metrics)
+    except (DataProcessingError, ValueError, FileNotFoundError) as e:
+        print("ПЕРЕХОПЛЕНО ПОМИЛКУ:", e)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def write_utf8(path: str, text: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def run_step(title: str, cmd: list) -> None:
+    print(f"\n=== {title} ===")
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.stdout:
+        print(res.stdout.strip())
+    if res.stderr:
+        print("STDERR:", res.stderr.strip())
+
+
+def main() -> None:
+    json_file = os.path.join(DATA_DIR, "candidates_input.json")
+    write_utf8(json_file, json.dumps(CANDIDATES_JSON, ensure_ascii=False, indent=2))
+
+    write_utf8(os.path.join(SRC_DIR, "config.py"), CONFIG_PY)
+    write_utf8(os.path.join(SRC_DIR, "loaders.py"), LOADERS_PY)
+    write_utf8(os.path.join(SRC_DIR, "analytics.py"), ANALYTICS_PY)
+    write_utf8(os.path.join(SRC_DIR, "pdf_builder.py"), PDF_BUILDER_PY)
+    write_utf8(os.path.join(SRC_DIR, "main.py"), MAIN_PY)
+
+    main_py = os.path.join(SRC_DIR, "main.py")
+    run_step("PDF Звіт (ReportLab)", [sys.executable, main_py, "--input", json_file, "--doc-type", "report", "--engine", "reportlab"])
+    run_step("PDF Резюме (ReportLab)", [sys.executable, main_py, "--input", json_file, "--doc-type", "resume", "--engine", "reportlab"])
+    run_step("PDF Звіт (fpdf2)", [sys.executable, main_py, "--input", json_file, "--doc-type", "report", "--engine", "fpdf2"])
+    run_step("Тест помилки: немає файлу", [sys.executable, main_py, "--input", os.path.join(DATA_DIR, "no_file.json")])
+    run_step("Тест помилки: сума ваг != 1", [sys.executable, main_py, "--input", json_file, "--tech-weight", "0.8", "--comm-weight", "0.4", "--exp-weight", "0.2"])
+
+
+if __name__ == "__main__":
+    main()
